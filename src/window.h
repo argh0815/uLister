@@ -107,10 +107,16 @@ public:
 	HWND FindHorizontalVTScrollbar(HWND hParentWnd);
 	bool IsCursorOverHorizVTScrollbar();
 
+	void HookSccdisplayWindow();
+	void VerticalWheelScroll(const WPARAM wParam);
+
 private:
 
 	bool CreateListerWindow(const HWND ParentWin, const HINSTANCE hInst);
 	void AddFileInfo();
+
+	HHOOK GetMessageHook; // zoom shortcuts for the view under the mouse
+	int WheelDeltaRest; // part of WHEEL_DELTA not scrolled yet
 
 	wchar_t WindSearchStrW[VTMAXSEARCHBUF];
 	char WindSearchStrA[VTMAXSEARCHBUF];

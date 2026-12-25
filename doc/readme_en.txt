@@ -251,7 +251,7 @@ Find Next/Previous - F3/Shift+F3
 (Search is not available in some formats; case-insensitive search option is supported)
 
 You can zoom in or out using Ctrl "+" / Ctrl "-" or Ctrl + Mouse Wheel (in older versions of the OutsideIn library, as for WinXP, it is not available for some viewing modes).
-Keyboard shortcut Ctrl+NUM*/Ctrl+8 or Ctrl + middle mouse button - reset zoom to 100%.
+Keyboard shortcut Ctrl+NUM*/Ctrl+0 or Ctrl + middle mouse button - reset zoom to 100%.
 
 Use Shift + mouse wheel (or special horizontal mouse wheel) to scroll horizontally.
 In version 4.5.0.0, you can also use the mouse wheel above the horizontal scrollbar for horizontal scrolling.

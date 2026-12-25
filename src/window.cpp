@@ -30,6 +30,10 @@ const char *WNDCLASSNAME_SCCSCROLL		= "SCCSCROLL";
 
 #define CLASSNAMEMAXBUF		64
 
+// limits for one WM_MOUSEWHEEL message:
+#define MAXWHEELLINES		20
+#define MAXWHEELCOMMANDS	100
+
 // must be less then SCCVW_DEFAULTMENUMAX:
 #define ID_CUSTOM_FULLSCR	101
 #define ID_CUSTOM_FILEINF	102
@@ -193,9 +197,6 @@ LRESULT CALLBACK WAwcWindowProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM l
 
 LRESULT CALLBACK SccviewerWindowProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
-	HWND _SccdisplayWindow;
-	WNDPROC _SccdisplayWindowProc;
-
 	_control87(MCW_EM, MCW_EM);
 	clsVTWindowInstance *mydata;
 	mydata = (clsVTWindowInstance *)GetWindowLongPtr(hWnd, GWLP_USERDATA);
@@ -213,7 +214,7 @@ LRESULT CALLBACK SccviewerWindowProc(HWND hWnd, UINT message, WPARAM wParam, LPA
 		case SCCVW_KEYDOWN:
 			if ((GetKeyState(VK_CONTROL) < 0) && ((lParam == VK_OEM_PLUS) || (lParam == VK_ADD))) { mydata->ZoomBitmapVecFont(UlisterZoom::ZIN); return 0; }
 			if ((GetKeyState(VK_CONTROL) < 0) && ((lParam == VK_OEM_MINUS) || (lParam == VK_SUBTRACT))) { mydata->ZoomBitmapVecFont(UlisterZoom::ZOUT); return 0; }
-			if ((GetKeyState(VK_CONTROL) < 0) && ((lParam == VK_MULTIPLY) || (lParam == '8'))) { mydata->ZoomBitmapVecFont(UlisterZoom::ZRESET); return 0; }
+			if ((GetKeyState(VK_CONTROL) < 0) && ((lParam == VK_MULTIPLY) || (lParam == '0') || (lParam == VK_NUMPAD0))) { mydata->ZoomBitmapVecFont(UlisterZoom::ZRESET); return 0; }
 
 			if ((GetKeyState(VK_CONTROL) < 0) && (GetKeyState(VK_SHIFT) < 0) && (lParam == 'R'))
 			{
@@ -263,6 +264,18 @@ LRESULT CALLBACK SccviewerWindowProc(HWND hWnd, UINT message, WPARAM wParam, LPA
 			break;
 		
 		// WM_MOUSEHWHEEL/WM_MOUSEWHEEL mesages are available ONLY in SCCDISPLAY child window!
+		// (exception: WM_MOUSEWHEEL is sent to SCCVIEWER if it has the focus and "scroll inactive windows" is off)
+
+		case WM_MOUSEWHEEL:
+			if ((GetKeyState(VK_CONTROL) < 0) || (GetKeyState(VK_SHIFT) < 0)) break;
+			if (mydata->pSharedPluginInstance->UlisterOptions.mwheelabovehscrollbar && mydata->IsCursorOverHorizVTScrollbar()) break;
+			mydata->VerticalWheelScroll(wParam);
+			return 0;
+
+		case WM_SETCURSOR:
+			// the mouse is over the view: hook SCCDISPLAY before the first wheel message, don't wait for WM_TIMER
+			mydata->HookSccdisplayWindow();
+			break;
 
 		case WM_TIMER:
 			// update WindowProc adress of SCCDISPLAY child window if the sheet change (after event on SCCSECLIST child window)
@@ -280,39 +293,7 @@ LRESULT CALLBACK SccviewerWindowProc(HWND hWnd, UINT message, WPARAM wParam, LPA
 			//			+-SCCSCROLL
 			//			+-SCCSECLIST
 
-			_SccdisplayWindow = FindWindowExA(mydata->SccviewerWindow, NULL, WNDCLASSNAME_SCCDISPLAY, NULL); // get child window
-			_SccdisplayWindowProc = (WNDPROC)GetWindowLongPtrA(_SccdisplayWindow, GWLP_WNDPROC);
-
-			if (_SccdisplayWindowProc && reinterpret_cast<void*>(_SccdisplayWindowProc) != reinterpret_cast<void*>(SccdisplayWindowProc))
-			{
-				/*
-				std::string msg;
-
-				OutputDebugStringA("------------------------------------------------");
-				OutputDebugStringA("sheet changed, update:");
-				msg = "_SccdisplayWindow=" + std::to_string(reinterpret_cast<uintptr_t>(_SccdisplayWindow));
-				OutputDebugStringA(msg.c_str());
-				msg = "_SccdisplayWindowProc=" + std::to_string(reinterpret_cast<uintptr_t>(_SccdisplayWindowProc));
-				OutputDebugStringA(msg.c_str());
-
-				msg = "mydata->SccdisplayWindow=" + std::to_string(reinterpret_cast<uintptr_t>(mydata->SccdisplayWindow));
-				OutputDebugStringA(msg.c_str());
-				msg = "mydata->OriginalSccdisplayWindowProc=" + std::to_string(reinterpret_cast<uintptr_t>(mydata->OriginalSccdisplayWindowProc));
-				OutputDebugStringA(msg.c_str());
-
-				msg = "function SccdisplayWindowProc=" + std::to_string(reinterpret_cast<uintptr_t>(SccdisplayWindowProc));
-				OutputDebugStringA(msg.c_str());
-				OutputDebugStringA("------------------------------------------------");
-				*/
-
-				mydata->SccdisplayWindow = _SccdisplayWindow;
-				mydata->OriginalSccdisplayWindowProc = (WNDPROC)SetWindowLongPtrA(_SccdisplayWindow, GWLP_WNDPROC, (LONG_PTR)SccdisplayWindowProc);
-
-				mydata->SccscrollHorizWindow = mydata->FindHorizontalVTScrollbar(mydata->SccviewerWindow);
-
-				//std::wstring msgW = L"SccscrollHorizWindow=" + ToHexW(mydata->SccscrollHorizWindow);
-				//OutputDebugStringW(msgW.c_str());
-			}
+			mydata->HookSccdisplayWindow();
 
 			if (mydata->winkeyhack)
 			{
@@ -359,6 +340,60 @@ LRESULT CALLBACK SccviewerWindowProc(HWND hWnd, UINT message, WPARAM wParam, LPA
 		return CallWindowProc(mydata->OriginalSccviewerWindowProc, hWnd, message, wParam, lParam); // OIT Handler
 	}
 	return DefWindowProc(hWnd, message, wParam, lParam);
+}
+
+
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
+
+
+
+// return: SCCVIEWER window that contains hWnd, or NULL
+HWND FindSccviewerWindow(HWND hWnd)
+{
+	while (hWnd && (WNDPROC)GetWindowLongPtr(hWnd, GWLP_WNDPROC) != (WNDPROC)SccviewerWindowProc) hWnd = GetAncestor(hWnd, GA_PARENT);
+	return hWnd;
+}
+
+
+
+bool IsHoverShortcut(const WPARAM key)
+{
+	// Zoom only: Ctrl+0, Ctrl+Plus, Ctrl+Minus. All other shortcuts need the focus.
+	// Ctrl+NUM+, Ctrl+NUM- and Ctrl+NUM* are not here, because TC uses them to select files.
+
+	if (GetKeyState(VK_CONTROL) >= 0 || GetKeyState(VK_MENU) < 0) return false;
+	if (GetKeyState(VK_SHIFT) < 0) return key == VK_OEM_PLUS; // US keyboard: "+" is Shift+"="
+	return key == VK_OEM_PLUS || key == VK_OEM_MINUS || key == '0' || key == VK_NUMPAD0;
+}
+
+
+
+LRESULT CALLBACK GetMessageHookProc(int code, WPARAM wParam, LPARAM lParam)
+{
+	// Zoom shortcuts for the view under the mouse, like the mouse wheel, even if the focus is in the file list of TC.
+	// The hook sees only the messages of TC itself, so other programs always keep their own shortcuts.
+	// If a view has the focus, OIT sends SCCVW_KEYDOWN as usual.
+
+	if (code == HC_ACTION && (wParam & PM_REMOVE) && ((MSG *)lParam)->message == WM_KEYDOWN)
+	{
+		MSG *msg = (MSG *)lParam;
+		POINT pt;
+		if (!FindSccviewerWindow(msg->hwnd) && GetCursorPos(&pt))
+		{
+			HWND hWnd = FindSccviewerWindow(WindowFromPoint(pt));
+
+			// the main window is disabled while TC shows a modal dialog
+			if (hWnd && IsWindowEnabled(GetAncestor(hWnd, GA_ROOT)) && IsHoverShortcut(msg->wParam))
+			{
+				msg->hwnd = hWnd;
+				msg->message = SCCVW_KEYDOWN;
+				msg->lParam = (LPARAM)msg->wParam;
+				msg->wParam = 0;
+			}
+		}
+	}
+	return CallNextHookEx(NULL, code, wParam, lParam);
 }
 
 
@@ -433,7 +468,14 @@ LRESULT CALLBACK SccdisplayWindowProc(HWND hWnd, UINT message, WPARAM wParam, LP
 					PostMessage(mydata->SccviewerWindow, SCCVW_HSCROLL, (GET_WHEEL_DELTA_WPARAM(wParam) > 0) ? SCCSB_LINERIGHT : SCCSB_LINELEFT, 0);
 				return 0;
 			}
-			// MOUSEHWHEEL : Up-Down scroll
+			else if (GetKeyState(VK_CONTROL) >= 0)
+			{
+				// MOUSEHWHEEL : Up-Down scroll
+				mydata->VerticalWheelScroll(wParam);
+				return 0;
+			}
+			// CTRL+MOUSEHWHEEL for Vector, Bitmap : Zoom-In/Zoom-Out by OIT, make sure that it gets a sign-extended wheel delta
+			wParam = (WPARAM)(LONG_PTR)(int)wParam;
 			break;
 		case WM_MBUTTONDOWN:
 			//OutputDebugStringA("WM_MBUTTONDOWN");
@@ -485,11 +527,97 @@ clsVTWindowInstance::clsVTWindowInstance() : ToolTip(TOOLTIP_TIMER_MSG)
 
 	pSharedPluginInstance = NULL;
 
+	WheelDeltaRest = 0;
+	GetMessageHook = NULL;
+
 	WindSearchStrW[0] = L'\0';
 	WindSearchStrA[0] = '\0';
 
 	winkeyhack = false;
 	isfirstvtload = true;
+}
+
+
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
+
+
+
+void clsVTWindowInstance::HookSccdisplayWindow()
+{
+	// OIT creates a new SCCDISPLAY child window (or resets its WindowProc) for every file and sheet, so check it again each time
+	HWND _SccdisplayWindow = FindWindowExA(SccviewerWindow, NULL, WNDCLASSNAME_SCCDISPLAY, NULL); // get child window
+	WNDPROC _SccdisplayWindowProc = (WNDPROC)GetWindowLongPtrA(_SccdisplayWindow, GWLP_WNDPROC);
+
+	if (_SccdisplayWindowProc && reinterpret_cast<void*>(_SccdisplayWindowProc) != reinterpret_cast<void*>(SccdisplayWindowProc))
+	{
+		/*
+		std::string msg;
+
+		OutputDebugStringA("------------------------------------------------");
+		OutputDebugStringA("sheet changed, update:");
+		msg = "_SccdisplayWindow=" + std::to_string(reinterpret_cast<uintptr_t>(_SccdisplayWindow));
+		OutputDebugStringA(msg.c_str());
+		msg = "_SccdisplayWindowProc=" + std::to_string(reinterpret_cast<uintptr_t>(_SccdisplayWindowProc));
+		OutputDebugStringA(msg.c_str());
+
+		msg = "SccdisplayWindow=" + std::to_string(reinterpret_cast<uintptr_t>(SccdisplayWindow));
+		OutputDebugStringA(msg.c_str());
+		msg = "OriginalSccdisplayWindowProc=" + std::to_string(reinterpret_cast<uintptr_t>(OriginalSccdisplayWindowProc));
+		OutputDebugStringA(msg.c_str());
+
+		msg = "function SccdisplayWindowProc=" + std::to_string(reinterpret_cast<uintptr_t>(SccdisplayWindowProc));
+		OutputDebugStringA(msg.c_str());
+		OutputDebugStringA("------------------------------------------------");
+		*/
+
+		SccdisplayWindow = _SccdisplayWindow;
+		OriginalSccdisplayWindowProc = (WNDPROC)SetWindowLongPtrA(_SccdisplayWindow, GWLP_WNDPROC, (LONG_PTR)SccdisplayWindowProc);
+
+		SccscrollHorizWindow = FindHorizontalVTScrollbar(SccviewerWindow);
+
+		//std::wstring msgW = L"SccscrollHorizWindow=" + ToHexW(SccscrollHorizWindow);
+		//OutputDebugStringW(msgW.c_str());
+	}
+}
+
+
+
+///////////////////////////////////////////////////////////////////////////////////////////////////
+
+
+
+void clsVTWindowInstance::VerticalWheelScroll(const WPARAM wParam)
+{
+	// oracle bug: the 64-bit OIT handler can jump to the end of the document on a single wheel notch down,
+	// so WM_MOUSEWHEEL is not passed to OIT, the view is scrolled with SCCVW_VSCROLL instead
+
+	const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+
+	// high-resolution wheels and touchpads send fractions of WHEEL_DELTA: collect them, start again if the direction changes
+	if ((WheelDeltaRest > 0 && delta < 0) || (WheelDeltaRest < 0 && delta > 0)) WheelDeltaRest = 0;
+	WheelDeltaRest += delta;
+
+	const int notches = WheelDeltaRest / WHEEL_DELTA;
+	if (notches == 0) return;
+	WheelDeltaRest -= notches * WHEEL_DELTA;
+
+	UINT lines = 3;
+	SystemParametersInfo(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+	if (lines == 0) return; // wheel scrolling is turned off in Windows
+
+	int count = abs(notches);
+	WPARAM command;
+
+	if (lines == WHEEL_PAGESCROLL) command = (notches > 0) ? SCCSB_PAGEUP : SCCSB_PAGEDOWN; // "one screen at a time"
+	else
+	{
+		command = (notches > 0) ? SCCSB_LINEUP : SCCSB_LINEDOWN;
+		if (GetDisplayEngineVT() != SCCVWTYPE_VECTOR) count *= (lines > MAXWHEELLINES) ? MAXWHEELLINES : (int)lines; // vector presentation: one slide per notch
+	}
+	if (count > MAXWHEELCOMMANDS) count = MAXWHEELCOMMANDS;
+
+	for (int i = 0; i < count; i++) PostMessage(SccviewerWindow, SCCVW_VSCROLL, command, 0);
 }
 
 
@@ -566,6 +694,8 @@ bool clsVTWindowInstance::CreateListerWindow(const HWND ParentWin, const HINSTAN
 	SetWindowLongPtr(waWindow, GWLP_USERDATA, (LONG_PTR)this);
 	SetWindowLongPtr(ParentWin, GWLP_USERDATA, (LONG_PTR)this);
 
+	GetMessageHook = SetWindowsHookEx(WH_GETMESSAGE, GetMessageHookProc, NULL, GetCurrentThreadId());
+
 	return true;
 }
 
@@ -587,6 +717,7 @@ bool clsVTWindowInstance::VTLoad(const HWND ParentWin, const wchar_t *FileToLoad
 
 	if (!_pSharedPluginInstance) return false;
 	pSharedPluginInstance = _pSharedPluginInstance;
+	WheelDeltaRest = 0;
 
 	__VTTYPENAMEBUF pTypeName;
 	VTWORD wType = pSharedPluginInstance->GetVTFileType(FileToLoad, pTypeName);
@@ -672,6 +803,9 @@ void clsVTWindowInstance::VTUnload()
 	//if (pSharedPluginInstance->UlisterOptions.smartscrollbar) EnableScrollBar(!FullScreen.isFullScrEnabled());
 
 	// ListCloseWindow:
+
+	if (GetMessageHook) UnhookWindowsHookEx(GetMessageHook);
+	GetMessageHook = NULL;
 
 	SendMessage(SccviewerWindow, SCCVW_SAVEOPTIONS, 0, 0L);
 	SendMessage(SccviewerWindow, SCCVW_CLOSEFILE, 0, 0L);

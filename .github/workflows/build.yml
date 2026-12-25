@@ -1,0 +1,51 @@
+name: Build
+
+on:
+  push:
+    paths: ['src/**', 'vs2015/**', 'vs2015.sln', 'externals/**', 'plugin config files/**', '.github/workflows/build.yml']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+
+      # GitHub's machines don't have the v140_xp toolset of the project, so v143 (Visual Studio 2022) is used.
+      # The result needs Windows 7 or later; build locally with v140_xp for Windows XP.
+      - name: Build 32-bit and 64-bit
+        shell: pwsh
+        env:
+          CL: /permissive /Zc:strictStrings-
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          foreach ($platform in 'Win32', 'x64') {
+            & $msbuild vs2015.sln /m /v:minimal /p:Configuration=Release /p:Platform=$platform /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+
+      - name: Collect the plugin files
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Force package
+          Copy-Item Release\wlx\ulister.wlx, x64\Release\wlx\ulister.wlx64 $out
+          Copy-Item 'plugin config files\*' $out
+          Copy-Item LICENSE $out
+          New-Item -ItemType Directory $out\doc | Out-Null
+          Copy-Item doc\*.txt $out\doc
+          foreach ($bits in 32, 64) {
+            New-Item -ItemType Directory $out\redist$bits | Out-Null
+            Set-Content $out\redist$bits\!.txt "Put $bits-bit Oracle OiT DLLs here."
+          }
+          Get-FileHash $out\ulister.wlx* | Format-List
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wlx-ulister
+          path: package
+          if-no-files-found: error
